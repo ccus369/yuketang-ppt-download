@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+
+# 浏览器配置文件（包含登录状态）
+_browser_profile/
+
+# 下载的课件
+课件下载/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
