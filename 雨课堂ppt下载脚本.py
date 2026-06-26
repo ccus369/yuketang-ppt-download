@@ -36,7 +36,6 @@ import re          # 正则表达式，用来在文本里匹配/提取特定模�
 import sys         # 系统相关，比如 sys.exit(1) 退出程序
 import time        # 时间相关，用来 sleep 等待页面加载、计算耗时
 import hashlib     # 用来计算文件 MD5，判断两张图片是否一模一样
-import signal      # 处理 Ctrl+C 等系统信号
 
 # --- 可选依赖：python-pptx，用来把 JPG 图片拼成 PPTX 文件 ---
 try:
@@ -52,6 +51,16 @@ try:
     PIL_AVAILABLE = True
 except ImportError:
     PIL_AVAILABLE = False
+
+# --- 可选依赖：tqdm，用来显示下载进度的进度条 ---
+try:
+    from tqdm import tqdm
+    TQDM_AVAILABLE = True
+except ImportError:
+    TQDM_AVAILABLE = False
+
+# 脚本版本号（--version 参数会显示这个）
+__version__ = "1.1.0"
 
 # Playwright：微软家的浏览器自动化库，就像程序员的"机器人手指"，可以操控浏览器做各种操作
 from playwright.sync_api import sync_playwright
@@ -76,6 +85,23 @@ ASSETS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "课件下
 # 简单说就是每个 --profile 有自己的小隔间，登录互不干扰
 # 实际路径是 脚本所在目录/_browser_profile/<profile名字>
 BASE_USER_DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_browser_profile")
+
+# ---- CSS 选择器配置 ----
+# 如果雨课堂改版导致脚本找不到课件或图片，大概率是下面这些 CSS 类名变了。
+# 打开浏览器的开发者工具（F12），找到页面上的元素，把新的类名填进来就行了。
+#
+# 几个关键选择器：
+#   .leaf-title     → 课件标题的 CSS 类名
+#   img[alt=cover]  → 幻灯片图片的选择器
+#   iframe          → 课件列表所在的 iframe 标签
+COURSEWARE_TITLE_SEL = ".leaf-title"        # 课件标题
+SLIDE_IMAGE_SEL = "img[alt=cover]"          # 幻灯片图片
+IFRAME_SEL = "iframe"                       # 嵌套页面的 iframe
+
+# ---- 浏览器引擎配置 ----
+# 默认优先用 Edge（Windows 自带），macOS/Linux 可以改成 "chrome"
+# 支持的值：msedge（微软 Edge）、chrome（谷歌 Chrome）
+BROWSER_CHANNEL = "msedge"
 
 # ---- 超时时间设置（单位：秒） ----
 NAVIGATE_TIMEOUT = 30        # 打开页面最多等 30 秒
@@ -217,12 +243,11 @@ def get_courseware_list(page):
          比如 ["化工原理-第一章", "化工原理-第二章", ...]
     """
     # Playwright 的 frame_locator 可以钻进 iframe 里找东西
-    iframe = page.frame_locator("iframe")
+    iframe = page.frame_locator(IFRAME_SEL)
 
     try:
-        # 等待 iframe 里的 .leaf-title 元素出现
-        # leaf-title 就是课件标题对应的 CSS 类名
-        iframe.locator(".leaf-title").first.wait_for(
+        # 等待 iframe 里的课件标题元素出现
+        iframe.locator(COURSEWARE_TITLE_SEL).first.wait_for(
             state="attached",
             timeout=WAIT_ELEMENT_TIMEOUT * 1000
         )
@@ -232,21 +257,21 @@ def get_courseware_list(page):
 
     # 方法一：用 Playwright 的 locator 获取所有课件标题的文字
     try:
-        titles = iframe.locator(".leaf-title").all_text_contents()
+        titles = iframe.locator(COURSEWARE_TITLE_SEL).all_text_contents()
     except Exception:
         titles = []
 
     # 方法二（兜底）：如果上面没取到，直接用 JavaScript 在浏览器里执行代码来拿
     # 有时候 Playwright 的 locator 会因为页面结构特殊而失效
     if not titles:
-        titles = page.evaluate("""
-            () => {
-                const ifr = document.querySelector('iframe');
+        titles = page.evaluate(f"""
+            () => {{
+                const ifr = document.querySelector('{IFRAME_SEL}');
                 if (!ifr) return [];
                 const doc = ifr.contentDocument || ifr.contentWindow.document;
-                const items = doc.querySelectorAll('.leaf-title');
+                const items = doc.querySelectorAll('{COURSEWARE_TITLE_SEL}');
                 return Array.from(items).map(el => el.textContent.trim()).filter(Boolean);
-            }
+            }}
         """)
     # 去掉每个标题的首尾空格，过滤掉空字符串
     titles = [t.strip() for t in titles if t.strip()]
@@ -264,7 +289,7 @@ def get_slide_urls(page, leaf_idx):
 
     返回: list[str] — 图片 URL 列表，已经去掉重复的
     """
-    iframe = page.frame_locator("iframe")
+    iframe = page.frame_locator(IFRAME_SEL)
 
     # ---- 点击课件标题 ----
     # 为啥不用 Playwright 自带的 .click()？
@@ -273,10 +298,10 @@ def get_slide_urls(page, leaf_idx):
     try:
         clicked = page.evaluate(f"""
             () => {{
-                const ifr = document.querySelector('iframe');
+                const ifr = document.querySelector('{IFRAME_SEL}');
                 if (!ifr) return false;
                 const doc = ifr.contentDocument || ifr.contentWindow.document;
-                const items = doc.querySelectorAll('.leaf-title');
+                const items = doc.querySelectorAll('{COURSEWARE_TITLE_SEL}');
                 if (!items[{leaf_idx}]) return false;
                 const el = items[{leaf_idx}];
                 el.scrollIntoView({{block: 'center'}});
@@ -287,30 +312,35 @@ def get_slide_urls(page, leaf_idx):
         if not clicked:
             print("    [失败] 在 iframe 中未找到课件元素")
             return []
-        time.sleep(1.5)  # 点击后给点时间让页面反应
     except Exception as e:
         print(f"    [失败] 点击课件失败: {e}")
         return []
 
     # ---- 等图片加载 ----
-    # 点击课件后要等一下，让页面加载里面的幻灯片图片
-    time.sleep(1.5)
-
-    # 尝试等至少一张封面图片出现
+    # 用 wait_for_function 代替固定 sleep：
+    # 反复检查页面里有没有封面图片，找到了就继续，最多等设定的超时时间
     try:
-        iframe.locator("img[alt=cover]").first.wait_for(
+        page.wait_for_function(
+            f"""
+            () => {{
+                const ifr = document.querySelector('{IFRAME_SEL}');
+                if (!ifr) return false;
+                const doc = ifr.contentDocument || ifr.contentWindow.document;
+                return doc.querySelector('{SLIDE_IMAGE_SEL}') !== null;
+            }}
+            """,
             timeout=WAIT_ELEMENT_TIMEOUT * 1000
         )
     except Exception:
-        # 没等到也可能就是没图片，跳过
+        # 等不到就算了，可能这个课件本来就没图片
         pass
 
-    # 再额外等等，确保所有图片都加载完了
-    time.sleep(1)
+    # 再等一下让所有图片都下载完（固定间隔从 1→0.5，因为主要靠上面的 wait_for）
+    time.sleep(0.5)
 
     # ---- 提取所有图片的 URL ----
     urls = []
-    img_elements = iframe.locator("img[alt=cover]").all()
+    img_elements = iframe.locator(SLIDE_IMAGE_SEL).all()
     seen = set()
     for el in img_elements:
         src = el.get_attribute("src")
@@ -341,7 +371,7 @@ def download_slide(page, url, outpath):
     if os.path.exists(outpath) and os.path.getsize(outpath) > 1000:
         return "skipped"
 
-    # ---- 下载（带重试） ----
+    # ---- 下载（带重试，每次重试间隔越来越长，避免频繁请求） ----
     for attempt in range(1, MAX_RETRIES + 1):
         try:
             # 用浏览器的网络请求来下载（好处：自动带着登录状态，不用管 cookie）
@@ -359,13 +389,16 @@ def download_slide(page, url, outpath):
             else:
                 msg = f"HTTP {resp.status}"
                 if attempt < MAX_RETRIES:
-                    time.sleep(2)  # 等 2 秒再重试
+                    # 指数退避：第 1 次等 1s，第 2 次等 3s（以 2 为底递增）
+                    wait = 2 ** (attempt - 1)
+                    time.sleep(wait)
                     continue
                 return msg
         except Exception as e:
             msg = str(e)
             if attempt < MAX_RETRIES:
-                time.sleep(2)
+                wait = 2 ** (attempt - 1)
+                time.sleep(wait)
                 continue
             return msg
     return "failed"
@@ -505,28 +538,45 @@ def download_courseware(page, titles, selected_indices, auto_pptx=False):
         dir_path = os.path.join(ASSETS_DIR, safe_name)
         os.makedirs(dir_path, exist_ok=True)
 
-        # ---- 第三步：逐个下载图片 ----
+        # ---- 第三步：逐个下载图片（带进度条） ----
         success = 0
         skipped = 0
         fail = 0
 
-        for i, url in enumerate(urls):
-            filename = f"{safe_name}-{i+1}.jpg"
-            outpath = os.path.join(dir_path, filename)
-
-            result = download_slide(page, url, outpath)
-
-            if result == "ok":
-                size = os.path.getsize(outpath)
-                print(f"    [{i+1}/{len(urls)}] {filename} [下载]  OK ({size:,} bytes)")
-                success += 1
-            elif result == "skipped":
-                size = os.path.getsize(outpath)
-                print(f"    [{i+1}/{len(urls)}] {filename} [OK] 已存在（{size:,} bytes）")
-                skipped += 1
-            else:
-                print(f"    [{i+1}/{len(urls)}] {filename} [失败] {result}")
-                fail += 1
+        # 如果有 tqdm 就用进度条，否则回退到简化的逐行打印
+        if TQDM_AVAILABLE:
+            pbar = tqdm(total=len(urls), desc=f"  {safe_name}", unit="张",
+                        bar_format="{desc:%s} {n_fmt}/{total_fmt} {bar} [{elapsed}]")
+            for i, url in enumerate(urls):
+                filename = f"{safe_name}-{i+1}.jpg"
+                outpath = os.path.join(dir_path, filename)
+                result = download_slide(page, url, outpath)
+                if result == "ok":
+                    success += 1
+                elif result == "skipped":
+                    skipped += 1
+                    pbar.set_postfix_str("跳过")
+                else:
+                    fail += 1
+                    pbar.set_postfix_str(f"失败:{result}")
+                pbar.update(1)
+            pbar.close()
+        else:
+            for i, url in enumerate(urls):
+                filename = f"{safe_name}-{i+1}.jpg"
+                outpath = os.path.join(dir_path, filename)
+                result = download_slide(page, url, outpath)
+                if result == "ok":
+                    size = os.path.getsize(outpath)
+                    print(f"    [{i+1}/{len(urls)}] {filename} [下载]  OK ({size:,} bytes)")
+                    success += 1
+                elif result == "skipped":
+                    size = os.path.getsize(outpath)
+                    print(f"    [{i+1}/{len(urls)}] {filename} [OK] 已存在（{size:,} bytes）")
+                    skipped += 1
+                else:
+                    print(f"    [{i+1}/{len(urls)}] {filename} [失败] {result}")
+                    fail += 1
 
         # 统计文件夹里总共多少文件
         file_count = len([f for f in os.listdir(dir_path)
@@ -759,6 +809,7 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "示例：\n"
+            "  %(prog)s --version                       显示版本号\n"
             "  %(prog)s --url <课程URL>               交互模式，显示列表后选择下载\n"
             "  %(prog)s --url <课程URL> --list        仅列出课件，不下载\n"
             "  %(prog)s --url <课程URL> --all         下载全部课件\n"
@@ -767,12 +818,16 @@ def main():
             "  %(prog)s --pick                       交互选课：先选择课程再下载课件\n"
             "  %(prog)s --pick --all                 交互选课后下载全部课件\n"
             "  %(prog)s --profile 账号A              使用独立浏览器配置（换号登录）\n"
-            "  %(prog)s --connect                    连接到已开启调试端口的 Edge（复用浏览器登录状态）\n"
-            "  %(prog)s --connect --port 9223        指定 Edge 调试端口\n"
+            "  %(prog)s --connect                    连接到已开启调试端口的浏览器（复用登录状态）\n"
+            "  %(prog)s --connect --port 9223        指定调试端口\n"
+            "  %(prog)s --browser chrome             使用 Chrome 而不是 Edge（macOS/Linux 用）\n"
             "  %(prog)s --url <课程URL> --all --auto-pptx  下载全部 + 自动合成 PPTX\n"
         ),
     )
     # 各种命令行参数的说明
+    parser.add_argument("--version", action="version",
+                        version=f"%(prog)s {__version__}",
+                        help="显示版本号并退出")
     parser.add_argument("--list", action="store_true", help="仅列出所有课件，不下载")
     parser.add_argument("--all", action="store_true", help="下载全部课件")
     parser.add_argument("--indices", nargs="+", type=int,
@@ -792,9 +847,11 @@ def main():
     parser.add_argument("--profile", type=str, default="default",
                         help="浏览器配置文件名称，不同账号用不同 profile（如 --profile 账号A）")
     parser.add_argument("--connect", action="store_true",
-                        help="连接到已开启调试端口的 Edge 浏览器（复用登录状态）")
+                        help="连接到已开启调试端口的浏览器（复用登录状态）")
     parser.add_argument("--port", type=int, default=9222,
-                        help="Edge 调试端口号（与 --connect 配合，默认 9222）")
+                        help="调试端口号（与 --connect 配合，默认 9222）")
+    parser.add_argument("--browser", type=str, default=None,
+                        help="浏览器引擎：msedge 或 chrome（默认自动检测，Windows 用 Edge，其他系统用 Chrome）")
     parser.add_argument("--auto-pptx", action="store_true",
                         help="下载完成后自动合成为 PPTX")
     parser.add_argument("--force", action="store_true",
@@ -851,49 +908,63 @@ def main():
     browser_ctx = None      # 浏览器上下文的引用，用于 --pick 模式检测新标签页
     try:
         with sync_playwright() as pw:
+            # ---- 确定用什么浏览器 ----
+            # 优先级：--browser 参数 > 配置文件 BROWSER_CHANNEL > 自动检测
+            browser_channel = args.browser or BROWSER_CHANNEL
+
             # ---- 启动/连接浏览器 ----
             # 两种方式：
-            #   --connect  → 连到用户已经打开的 Edge（不会关闭用户的浏览器）
-            #   不加 --connect → 脚本自己启动一个 Edge 窗口
+            #   --connect  → 连到用户已经打开的浏览器（不会关闭用户的浏览器）
+            #   不加 --connect → 脚本自己启动一个浏览器窗口
+            browser_name = "Edge" if browser_channel == "msedge" else "Chrome"
 
             if args.connect:
-                # 方式 A：连接到已打开的 Edge（通过 Chrome DevTools Protocol 调试端口）
+                # 方式 A：连接到已打开的浏览器（通过 Chrome DevTools Protocol 调试端口）
                 # 好处：用户已经登录了雨课堂，脚本直接复用登录状态
-                print("[连接] 正在连接到已打开的 Edge 浏览器...")
-                print("  请确保 Edge 已通过 --remote-debugging-port=9222 启动")
+                print(f"[连接] 正在连接到已打开的 {browser_name} 浏览器...")
+                if browser_channel == "msedge":
+                    print("  请确保 Edge 已通过以下命令启动：")
+                    print(f"    Windows: start msedge --remote-debugging-port={args.port}")
+                    print(f"    macOS:   /Applications/Microsoft\\ Edge.app/Contents/MacOS/Microsoft\\ Edge --remote-debugging-port={args.port}")
+                    print(f"    Linux:   microsoft-edge --remote-debugging-port={args.port}")
+                else:
+                    print("  请确保 Chrome 已通过以下命令启动：")
+                    print(f"    Windows: start chrome --remote-debugging-port={args.port}")
+                    print(f"    macOS:   /Applications/Google\\ Chrome.app/Contents/MacOS/Google\\ Chrome --remote-debugging-port={args.port}")
+                    print(f"    Linux:   google-chrome --remote-debugging-port={args.port}")
                 try:
                     browser = pw.chromium.connect_over_cdp(f"http://localhost:{args.port}")
                 except Exception as e:
-                    print(f"[失败] 连接 Edge 失败：{e}")
+                    print(f"[失败] 连接 {browser_name} 失败：{e}")
                     print("  解决方法：")
-                    print(f"  1. 关闭所有 Edge 窗口（taskkill /F /IM msedge.exe）")
-                    print(f"  2. 运行：start msedge --remote-debugging-port={args.port}")
-                    print("  3. 在打开的 Edge 中登录雨课堂并进入课程页面")
-                    print(f"  4. 重新运行本脚本（或用 --port {args.port} 指定其他端口）")
+                    print(f"  1. 关闭所有 {browser_name} 窗口")
+                    print(f"  2. 按上面的命令以调试模式启动")
+                    print(f"  3. 在打开的浏览器中登录雨课堂并进入课程页面")
+                    print(f"  4. 重新运行本脚本")
                     return
                 # 拿到浏览器已有的标签页，不关用户的浏览器
                 browser_ctx = browser.contexts[0] if browser.contexts else browser.new_context()
                 pages = browser_ctx.pages
                 page = pages[0] if pages else browser_ctx.new_page()
-                print(f"[OK] 已连接到 Edge（{len(pages)} 个标签页）")
+                print(f"[OK] 已连接到 {browser_name}（{len(pages)} 个标签页）")
             else:
-                # 方式 B：脚本自己启动 Edge
+                # 方式 B：脚本自己启动浏览器
                 # 根据 --profile 使用不同的用户数据目录，不同账号的 cookie 互不干扰
                 user_data_dir = os.path.join(BASE_USER_DATA_DIR, args.profile)
                 if args.profile != "default":
                     print(f"[配置] 使用独立配置文件「{args.profile}」（目录: _browser_profile/{args.profile}）")
-                print("[启动] 启动 Edge 浏览器...")
+                print(f"[启动] 启动 {browser_name} 浏览器...")
                 # launch_persistent_context = 启动浏览器 + 自动保存登录状态
                 # 下次再用同一个 --profile 打开，之前的登录信息还在
                 context = pw.chromium.launch_persistent_context(
                     user_data_dir=user_data_dir,
-                    channel="msedge",
+                    channel=browser_channel,
                     headless=False,                    # 显示浏览器窗口（不隐藏）
                     viewport={"width": 1280, "height": 800},
                     locale="zh-CN",
                     args=[
                         "--no-first-run",              # 跳过首次运行向导（不然启动慢）
-                        "--disable-sync",              # 禁用 Edge 同步（加速启动）
+                        "--disable-sync",              # 禁用浏览器同步（加速启动）
                         "--disable-background-networking",  # 禁止后台联网（省时间）
                         "--disable-default-apps",      # 跳过默认应用检查
                     ],

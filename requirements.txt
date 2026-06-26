@@ -1,3 +1,4 @@
-playwright>=1.40.0
-python-pptx>=0.6.21
-Pillow>=9.0.0
+playwright>=1.40.0     # 浏览器自动化（核心依赖）
+python-pptx>=0.6.21    # 合成 PPTX（可选，不装也能下载图片）
+Pillow>=9.0.0          # 图片比例处理（可选）
+tqdm>=4.60.0           # 进度条显示（可选）
