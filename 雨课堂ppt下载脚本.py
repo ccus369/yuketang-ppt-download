@@ -75,10 +75,20 @@ DEFAULT_COURSE_URL = None
 
 # 雨课堂学生首页网址（会显示你所有课程列表）
 # 配合 --pick 参数使用：打开这个页面让你手动点选要下载的课程
-# 如果无法访问，可根据自己的学校修改 URL 中的参数
-STUDENT_HOME_URL = "https://www.yuketang.cn/v2/web/studentLog"
+# 不同学校可能有不同的入口域名（如 tsinghua.yuketang.cn），可以：
+#   1. 直接修改下面的 URL
+#   2. 设置环境变量 YUKETANG_HOME_URL（优先级更高）
+#      示例（Windows PowerShell）：$env:YUKETANG_HOME_URL="https://tsinghua.yuketang.cn/v2/web/studentLog"
+STUDENT_HOME_URL = os.environ.get(
+    "YUKETANG_HOME_URL",
+    "https://www.yuketang.cn/v2/web/studentLog"
+)
 
-# 下载的课件图片存到哪里（默认放到脚本所在目录的 课件下载/ 文件夹）
+# 下载的课件图片存储目录
+# 默认：脚本所在目录/课件下载/   (Courseware download folder)
+# 可以改成任意路径，比如：
+#   ASSETS_DIR = "./download"           # 英文名，国际用户友好
+#   ASSETS_DIR = "D:/我的课件"          # 自定义绝对路径
 ASSETS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "课件下载")
 
 # 浏览器用户数据（登录信息、Cookie 等）存哪里
@@ -798,10 +808,66 @@ def check_pptx_status(assets_dir):
 
 
 # ============================================================
+# 日志输出（同时写终端和日志文件）
+# ============================================================
+
+class _Tee:
+    """同时向多个文件/流写入数据。
+    替换 sys.stdout 后，所有 print() 调用自动同时输出到终端和日志文件。"""
+    def __init__(self, *files):
+        self.files = files
+    def write(self, data):
+        for f in self.files:
+            try:
+                f.write(data)
+                f.flush()
+            except Exception:
+                pass
+    def flush(self):
+        for f in self.files:
+            try:
+                f.flush()
+            except Exception:
+                pass
+
+
+def setup_logging():
+    """创建 _logs/ 目录，用 Tee 将所有 print 输出同时写入日志文件。"""
+    log_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_logs")
+    os.makedirs(log_dir, exist_ok=True)
+    log_path = os.path.join(log_dir, f"yuketang_{time.strftime('%Y%m%d_%H%M%S')}.log")
+    log_file = open(log_path, "w", encoding="utf-8")
+    sys.stdout = _Tee(sys.stdout, log_file)
+    return log_path
+
+
+def validate_course_url(url):
+    """
+    检查课程 URL 格式是否合法。
+    只做基本检查：必须是 http/https，且包含有效的课程路径格式。
+    """
+    if not url:
+        return False
+    if not url.startswith(("http://", "https://")):
+        print(f"[警告] URL 必须以 http:// 或 https:// 开头，当前值：{url[:50]}")
+        return False
+    if "yuketang.cn" not in url:
+        print(f"[警告] URL 域名不是 yuketang.cn，可能不是有效的雨课堂链接")
+    # 检查是否包含有效的课程路径（/studentLog/数字）
+    if not re.search(r'/studentLog/\d+', url):
+        print(f"[警告] URL 缺少课程路径（/studentLog/数字），格式可能不正确")
+        print(f"  有效格式示例：https://www.yuketang.cn/v2/web/studentLog/123456?classroom_id=123456")
+        return False
+    return True
+
+
+# ============================================================
 # 主入口 —— 命令行参数解析 + 程序主流程
 # ============================================================
 
 def main():
+    log_path = setup_logging()
+    print(f"[日志] 日志文件：{log_path}")
     # ---- 解析命令行参数 ----
     # argparse 就是帮你处理 python 脚本.py --xxx --yyy 这些东西的库
     parser = argparse.ArgumentParser(
@@ -977,6 +1043,9 @@ def main():
             # 优先级：--pick（用户手动点选） > --url（参数指定） > 默认 URL
             if args.pick:
                 course_url = pick_course(page, browser_ctx)
+                if not validate_course_url(course_url):
+                    print("[失败] 捕获的课程 URL 格式异常，请重试")
+                    return
             else:
                 if args.url:
                     course_url = args.url
@@ -985,6 +1054,12 @@ def main():
                 else:
                     print("[失败] 请通过 --url 参数指定课程 URL，或使用 --pick 交互选课")
                     return
+
+                # 检查 URL 格式是否合法
+                if not validate_course_url(course_url):
+                    print("[失败] 课程 URL 格式无效，请检查后重试")
+                    return
+
                 print(f"[网络] 正在访问雨课堂...")
                 page.goto(course_url, timeout=NAVIGATE_TIMEOUT * 1000, wait_until="domcontentloaded")
                 # 检查是否需要登录，需要的话等用户扫码

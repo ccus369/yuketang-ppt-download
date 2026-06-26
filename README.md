@@ -19,6 +19,8 @@
 - ✅ **跨平台** — 支持 Windows / macOS / Linux
 - ✅ **批量操作** — 支持全部下载、按编号下载、按关键词匹配下载
 - ✅ **重试机制** — 下载失败自动重试（指数退避），网络波动不影响
+- ✅ **日志记录** — 自动保存运行日志到 `_logs/` 目录，方便排查问题
+- ✅ **URL 校验** — 自动检测课程 URL 格式是否正确
 
 ## 📥 安装
 
@@ -220,6 +222,26 @@ IFRAME_SEL = "iframe"                       # 嵌套页面的 iframe
 
 需要安装 tqdm：`pip install tqdm`。不装也不影响功能，只是下载时逐行打印文件名。
 
+### Q: 运行日志在哪里？
+
+每次运行脚本会自动在 `_logs/` 目录下生成一个带时间戳的日志文件（如 `yuketang_20260626_143021.log`），记录了终端的所有输出，方便排查问题。
+
+### Q: 学校使用自定义域名（如 tsinghua.yuketang.cn）？
+
+设置环境变量 `YUKETANG_HOME_URL` 即可：
+
+```bash
+# Windows PowerShell
+$env:YUKETANG_HOME_URL="https://tsinghua.yuketang.cn/v2/web/studentLog"
+python 雨课堂ppt下载脚本.py --pick
+
+# macOS / Linux
+export YUKETANG_HOME_URL="https://tsinghua.yuketang.cn/v2/web/studentLog"
+python 雨课堂ppt下载脚本.py --pick
+```
+
+也可以直接修改脚本中的 `STUDENT_HOME_URL` 变量永久生效。
+
 ## 📁 项目结构
 
 ```
@@ -228,7 +250,9 @@ yuketang-ppt-downloader/
 ├── requirements.txt         # Python 依赖
 ├── README.md                # 本文档
 ├── LICENSE                  # MIT 开源许可证
-└── .gitignore               # Git 忽略规则
+├── .gitignore               # Git 忽略规则
+├── _browser_profile/        # 浏览器配置（自动生成）
+└── _logs/                   # 运行日志（自动生成）
 ```
 
 ## 📄 开源协议

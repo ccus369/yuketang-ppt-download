@@ -12,6 +12,9 @@ _browser_profile/
 # 下载的课件
 课件下载/
 
+# 日志文件
+_logs/
+
 # IDE
 .vscode/
 .idea/
